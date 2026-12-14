@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>車站人流模擬 Station Crowd Flow</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#0e1622;color:#e8eef6}
+header{padding:18px 16px 6px;max-width:1080px;margin:auto}h1{margin:0;font-size:clamp(22px,5vw,34px)}h1 span{color:#ffb454;font-size:.55em;display:block;letter-spacing:.12em}
+.sub{color:#a9bcd2;line-height:1.6;margin:8px 0}main{max-width:1080px;margin:auto;padding:10px 14px 28px;display:grid;gap:14px}
+.card{background:#162335;border:1px solid #263b57;border-radius:16px;padding:14px}canvas{width:100%;height:auto;display:block;background:#0b1220;border-radius:12px}
+.controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}label{font-size:13px;color:#b9cadd;display:grid;gap:6px}
+input[type=range],select{width:100%;accent-color:#ffb454}select{background:#0e1a2b;color:#e8eef6;border:1px solid #33506f;border-radius:8px;padding:8px}
+.btns{display:flex;flex-wrap:wrap;gap:8px}button{background:#ffb454;color:#221503;border:0;border-radius:999px;padding:10px 18px;font-weight:700;cursor:pointer}
+button.ghost{background:#223750;color:#e8eef6}.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px}
+.stat{background:#0e1a2b;border-radius:12px;padding:10px}.stat b{font-size:22px;display:block;color:#ffd08a}.stat span{font-size:12px;color:#93a9c2}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:#b9cadd}.dot{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:5px}
+details{color:#b9cadd;line-height:1.7}code{color:#ffd08a}footer{max-width:1080px;margin:auto;padding:0 16px 30px;color:#7e93ad;font-size:13px;line-height:1.7}
+.val{color:#ffd08a;font-weight:700}
+</style>
+</head>
+<body>
+<header>
+<h1>車站人流模擬<span>STATION CROWD FLOW · SOCIAL FORCE MODEL</span></h1>
+<p class="sub">以 Helbing 社會力模型（Social Force Model）逐一模擬每位旅客：朝目標的驅動力、行人之間的排斥力與牆壁排斥力共同決定加速度。觀察月台上下車交織、出口瓶頸壅塞與疏散時間如何隨人數與出口寬度改變。</p>
+</header>
+<main>
+<section class="card">
+<canvas id="cv" width="960" height="430" aria-label="月台人流模擬畫面"></canvas>
+<div class="legend" style="margin-top:10px">
+<span><i class="dot" style="background:#4ade80"></i>步行順暢</span>
+<span><i class="dot" style="background:#facc15"></i>減速</span>
+<span><i class="dot" style="background:#f87171"></i>壅塞幾乎停滯</span>
+<span>上方：列車車門　下方：出口閘門（瓶頸）</span>
+</div>
+</section>
+
+<section class="card controls">
+<label>情境模式
+<select id="mode">
+<option value="alighting">下車疏散（車門 → 出口）</option>
+<option value="boarding">上車（出口 → 車門）</option>
+<option value="mixed">上下車交織（雙向）</option>
+<option value="evacuation">緊急疏散（全月台 → 出口）</option>
+</select></label>
+<label>人數 <span class="val" id="nVal">160</span><input type="range" id="n" min="20" max="420" step="10" value="160"></label>
+<label>出口總寬度（m）<span class="val" id="wVal">3.6</span><input type="range" id="width" min="1.2" max="9" step="0.3" value="3.6"></label>
+<label>期望步速（m/s）<span class="val" id="vVal">1.35</span><input type="range" id="v0" min="0.7" max="2.2" step="0.05" value="1.35"></label>
+<label>排斥強度 A<span class="val" id="aVal">2.1</span><input type="range" id="repA" min="0.5" max="5" step="0.1" value="2.1"></label>
+<label>模擬速度<span class="val" id="sVal">1×</span><input type="range" id="speed" min="0.25" max="4" step="0.25" value="1"></label>
+</section>
+
+<section class="card">
+<div class="btns">
+<button id="toggle">⏸ 暫停</button>
+<button id="reset" class="ghost">↺ 重新開始</button>
+<button id="burst" class="ghost">🚪 再放一波人潮</button>
+</div>
+<div class="stats" style="margin-top:14px">
+<div class="stat"><b id="stTime">0.0 s</b><span>模擬時間</span></div>
+<div class="stat"><b id="stDone">0 / 0</b><span>已抵達目標</span></div>
+<div class="stat"><b id="stSpeed">–</b><span>平均步速 m/s</span></div>
+<div class="stat"><b id="stDensity">–</b><span>瓶頸區密度 人/m²</span></div>
+<div class="stat"><b id="stFlow">–</b><span>出口流量 人/(m·s)</span></div>
+<div class="stat"><b id="stEta">–</b><span>估計清空時間</span></div>
+</div>
+<p id="verdict" style="color:#ffd08a;line-height:1.6"></p>
+</section>
+
+<section class="card">
+<details>
+<summary><b>模型說明（社會力模型）</b></summary>
+<p>每位行人 <i>i</i> 的運動方程（單位質量）：<code>dv/dt = (v₀·e − v)/τ + Σⱼ A·exp((rᵢⱼ − dᵢⱼ)/B)·nᵢⱼ + Σ牆 A_w·exp((rᵢ − dᵢw)/B_w)·nᵢw</code>，其中第一項是朝目標方向 <i>e</i> 以期望速度 <i>v₀</i> 前進的驅動力（鬆弛時間 τ≈0.5 s），第二項是與其他行人的心理排斥（距離越近、指數越強，方向背離對方），第三項是牆壁排斥；身體重疊時再加上顆粒接觸力避免穿透。瓶頸流量以行人工程常用的比流量上限約 1.3 人/(m·s) 估算清空時間，屬教學近似。</p>
+<p>試試看：把出口縮到 1.2 m、人數拉到 400——瓶頸前會形成拱形壅塞（arching），平均步速崩落；加寬出口後流量近似線性回升。雙向交織時會自發形成「車道」（lane formation）。</p>
+</details>
+</section>
+</main>
+<footer>免責聲明：本網站為非營利教育用途之互動教學模型。社會力參數、比流量與疏散時間均為示意／教學近似，不代表任何車站的實際人流、法規疏散計算或安全評估；實際設計請依專業規範與實測資料。</footer>
+
+<script>
+'use strict';
+/* ---------- core model (pure, testable) ---------- */
+function createRng(seed){let s=(seed>>>0)||1;return function(){s=(s*1664525+1013904223)>>>0;return s/4294967296;};}
+var DEFAULTS={A:2.1,B:0.35,Aw:3.0,Bw:0.25,tau:0.5,radius:0.28,v0:1.35};
+/* Social force on one agent. agent:{x,y,vx,vy,tx,ty,v0?}; others:[{x,y}]; walls:[{x1,y1,x2,y2}] segments.
+   Returns {fx,fy,drive:{x,y},repulsion:{x,y},wall:{x,y}} in m/s^2 (per unit mass). */
+function socialForce(agent,others,walls,params){
+  var p=Object.assign({},DEFAULTS,params||{});
+  var dx=agent.tx-agent.x, dy=agent.ty-agent.y, dist=Math.hypot(dx,dy)||1e-9;
+  var v0=(agent.v0!=null?agent.v0:p.v0);
+  var drive={x:(v0*dx/dist-agent.vx)/p.tau, y:(v0*dy/dist-agent.vy)/p.tau};
+  var rep={x:0,y:0};
+  (others||[]).forEach(function(o){
+    var ox=agent.x-o.x, oy=agent.y-o.y, d=Math.hypot(ox,oy);
+    if(d>3.0)return;
+    if(d<1e-6){ox=1e-6;oy=0;d=1e-6;}
+    var rij=2*p.radius;
+    var mag=p.A*Math.exp((rij-d)/p.B);
+    if(d<rij)mag+=60*(rij-d); /* granular body contact */
+    rep.x+=mag*ox/d; rep.y+=mag*oy/d;
+  });
+  var wall={x:0,y:0};
+  (walls||[]).forEach(function(w){
+    var vx=w.x2-w.x1, vy=w.y2-w.y1, L2=vx*vx+vy*vy||1e-9;
+    var t=Math.max(0,Math.min(1,((agent.x-w.x1)*vx+(agent.y-w.y1)*vy)/L2));
+    var px=w.x1+t*vx, py=w.y1+t*vy;
+    var ox=agent.x-px, oy=agent.y-py, d=Math.hypot(ox,oy);
+    if(d>1.5)return;
+    if(d<1e-6){ox=0;oy=1;d=1e-6;}
+    var mag=p.Aw*Math.exp((p.radius-d)/p.Bw);
+    if(d<p.radius)mag+=80*(p.radius-d);
+    wall.x+=mag*ox/d; wall.y+=mag*oy/d;
+  });
+  return {fx:drive.x+rep.x+wall.x, fy:drive.y+rep.y+wall.y, drive:drive, repulsion:rep, wall:wall};
+}
+/* Platform geometry in metres: 64 x 15 platform, train along top (y=15), exits on bottom (y=0). */
+var WORLD={W:64,H:15,doors:[8,18,28,38,48,58],doorY:14.6};
+function exitCenters(width){ /* two gates, each width/2 */
+  return [WORLD.W*0.32, WORLD.W*0.68].map(function(c){return {c:c,w:width/2};});
+}
+function buildWalls(width){
+  var walls=[
+    {x1:0,y1:0,x2:0,y2:WORLD.H},{x1:WORLD.W,y1:0,x2:WORLD.W,y2:WORLD.H},
+    {x1:0,y1:WORLD.H,x2:WORLD.W,y2:WORLD.H}
+  ];
+  /* bottom wall with gaps at the two exits */
+  var gaps=exitCenters(width).map(function(g){return [g.c-g.w/2,g.c+g.w/2];}).sort(function(a,b){return a[0]-b[0];});
+  var x=0;
+  gaps.forEach(function(g){ if(g[0]>x)walls.push({x1:x,y1:0,x2:g[0],y2:0}); x=Math.max(x,g[1]); });
+  if(x<WORLD.W)walls.push({x1:x,y1:0,x2:WORLD.W,y2:0});
+  return walls;
+}
+function createSim(opts){
+  opts=opts||{};
+  var rng=createRng(opts.seed!=null?opts.seed:42);
+  var mode=opts.mode||'alighting', n=opts.n||160, width=opts.width||3.6;
+  var sim={mode:mode,width:width,time:0,agents:[],done:0,total:n,walls:buildWalls(width),
+           params:Object.assign({},DEFAULTS,opts.params||{}),exits:exitCenters(width),finishedAt:null,exitsCrossed:0};
+  for(var i=0;i<n;i++)spawn(sim,rng,true);
+  sim.rng=rng;
+  return sim;
+}
+function nearestExit(sim,x){
+  var best=sim.exits[0],bd=1e9;
+  sim.exits.forEach(function(g){var d=Math.abs(g.c-x);if(d<bd){bd=d;best=g;}});
+  return best;
+}
+function spawn(sim,rng,initial){
+  var mode=sim.mode, kind=mode;
+  if(mode==='mixed')kind=(sim.agents.length%2===0)?'alighting':'boarding';
+  var a={x:0,y:0,vx:0,vy:0,tx:0,ty:0,done:false,kind:kind,
+         v0:sim.params.v0*(0.8+0.45*rng())};
+  if(kind==='alighting'){
+    var door=WORLD.doors[Math.floor(rng()*WORLD.doors.length)];
+    a.x=door+(rng()-0.5)*1.6; a.y=WORLD.H-0.6-rng()*(initial?2.5:0.4);
+    var g=nearestExit(sim,a.x); a.tx=g.c+(rng()-0.5)*Math.max(0.2,g.w-0.5); a.ty=-2.5;
+  }else if(kind==='boarding'){
+    var g2=sim.exits[Math.floor(rng()*sim.exits.length)];
+    a.x=g2.c+(rng()-0.5)*Math.max(0.2,g2.w-0.5); a.y=0.5+rng()*(initial?2.0:0.3);
+    var door2=WORLD.doors[Math.floor(rng()*WORLD.doors.length)];
+    a.tx=door2+(rng()-0.5)*1.2; a.ty=WORLD.doorY;
+  }else{ /* evacuation: anywhere on platform */
+    a.x=1.5+rng()*(WORLD.W-3); a.y=1+rng()*(WORLD.H-2.5);
+    var g3=nearestExit(sim,a.x); a.tx=g3.c+(rng()-0.5)*Math.max(0.2,g3.w-0.5); a.ty=-2.5;
+  }
+  sim.agents.push(a);
+  return a;
+}
+function stepSim(sim,dt){
+  if(sim.done>=sim.total){sim.time+=dt;return sim;}
+  var agents=sim.agents;
+  /* spatial hash for neighbour lookup */
+  var cell=2.0, grid={};
+  agents.forEach(function(a,i){
+    if(a.done)return;
+    var k=Math.floor(a.x/cell)+','+Math.floor(a.y/cell);
+    (grid[k]=grid[k]||[]).push(i);
+  });
+  var forces=agents.map(function(a,i){
+    if(a.done)return null;
+    var cx=Math.floor(a.x/cell), cy=Math.floor(a.y/cell), others=[];
+    for(var gx=cx-1;gx<=cx+1;gx++)for(var gy=cy-1;gy<=cy+1;gy++){
+      var bucket=grid[gx+','+gy]; if(!bucket)continue;
+      bucket.forEach(function(j){ if(j!==i)others.push(agents[j]); });
+    }
+    return socialForce(a,others,sim.walls,sim.params);
+  });
+  agents.forEach(function(a,i){
+    if(a.done)return;
+    var f=forces[i];
+    a.vx+=f.fx*dt; a.vy+=f.fy*dt;
+    var sp=Math.hypot(a.vx,a.vy), cap=Math.max(1.6,a.v0*1.7);
+    if(sp>cap){a.vx*=cap/sp;a.vy*=cap/sp;}
+    a.x+=a.vx*dt; a.y+=a.vy*dt;
+    a.x=Math.max(0.3,Math.min(WORLD.W-0.3,a.x));
+    a.y=Math.min(WORLD.H-0.3,a.y);
+    if(a.y<-0.4||(a.kind==='boarding'&&a.y>WORLD.doorY-0.25&&Math.abs(a.x-a.tx)<1.4)){
+      a.done=true; sim.done++; sim.exitsCrossed++;
+      if(sim.done>=sim.total&&sim.finishedAt===null)sim.finishedAt=sim.time;
+    }
+    if(a.y<0.3&&a.kind!=='boarding'){
+      /* only pass through an actual exit gap */
+      var inGap=sim.exits.some(function(g){return Math.abs(a.x-g.c)<=g.w/2;});
+      if(!inGap)a.y=0.3;
+    }
+  });
+  sim.time+=dt;
+  return sim;
+}
+function densityIn(sim,x1,y1,x2,y2){
+  var c=0;
+  sim.agents.forEach(function(a){ if(!a.done&&a.x>=x1&&a.x<=x2&&a.y>=y1&&a.y<=y2)c++; });
+  return c/((x2-x1)*(y2-y1));
+}
+function bottleneckDensity(sim){
+  /* strip just inside the exits */
+  return densityIn(sim,0,0,WORLD.W,3);
+}
+/* Teaching estimate: queue discharge at specific flow Fs [persons/(m*s)] + free travel. */
+function evacuationEstimate(n,width,opts){
+  opts=opts||{};
+  var Fs=opts.specificFlow||1.3, travel=opts.travelTime!=null?opts.travelTime:12;
+  if(n<=0)return 0;
+  return travel + n/(Fs*Math.max(0.2,width));
+}
+function meanSpeed(sim){
+  var s=0,c=0;
+  sim.agents.forEach(function(a){ if(!a.done){s+=Math.hypot(a.vx,a.vy);c++;} });
+  return c?s/c:0;
+}
+window.__app={createRng:createRng,socialForce:socialForce,createSim:createSim,stepSim:stepSim,
+  buildWalls:buildWalls,exitCenters:exitCenters,densityIn:densityIn,bottleneckDensity:bottleneckDensity,
+  evacuationEstimate:evacuationEstimate,meanSpeed:meanSpeed,WORLD:WORLD,DEFAULTS:DEFAULTS};
+
+/* ---------- UI ---------- */
+var $=function(id){return document.getElementById(id);};
+var cv=$('cv'), ctx=cv&&cv.getContext?cv.getContext('2d'):null;
+var sim=null, running=true, lastTs=null, flowWindow=[];
+function readOpts(){
+  return {mode:$('mode').value,n:+$('n').value,width:+$('width').value,seed:42,
+          params:{v0:+$('v0').value,A:+$('repA').value}};
+}
+function reset(){ sim=createSim(readOpts()); flowWindow=[]; updateStats(); draw(); }
+function sx(x){return x/WORLD.W*cv.width;}
+function sy(y){return cv.height-(y+3)/(WORLD.H+3.6)*cv.height;}
+function draw(){
+  if(!ctx||!sim)return;
+  var W=cv.width,H=cv.height;
+  ctx.fillStyle='#0b1220';ctx.fillRect(0,0,W,H);
+  /* platform */
+  ctx.fillStyle='#1b2c44';ctx.fillRect(0,sy(WORLD.H),W,sy(0)-sy(WORLD.H));
+  ctx.strokeStyle='#2c4a6e';ctx.lineWidth=1;
+  for(var gx=0;gx<=WORLD.W;gx+=8){ctx.beginPath();ctx.moveTo(sx(gx),sy(WORLD.H));ctx.lineTo(sx(gx),sy(0));ctx.stroke();}
+  /* tactile paving line */
+  ctx.strokeStyle='#c9a227';ctx.setLineDash([8,6]);ctx.beginPath();ctx.moveTo(0,sy(WORLD.H-1.1));ctx.lineTo(W,sy(WORLD.H-1.1));ctx.stroke();ctx.setLineDash([]);
+  /* train */
+  ctx.fillStyle='#31465f';ctx.fillRect(0,0,W,sy(WORLD.H)-6);
+  ctx.fillStyle='#8fb6dd';ctx.font='bold 15px sans-serif';ctx.fillText('🚆 列車 TRAIN',14,24);
+  WORLD.doors.forEach(function(d){
+    ctx.fillStyle='#ffb454';ctx.fillRect(sx(d-0.9),sy(WORLD.H)-4,sx(1.8)-sx(0),10);
+    ctx.fillStyle='#ffe1ae';ctx.fillRect(sx(d-0.75),8,sx(1.5)-sx(0),sy(WORLD.H)-16);
+  });
+  /* exits */
+  sim.exits.forEach(function(g){
+    ctx.fillStyle='#14532d';ctx.fillRect(sx(g.c-g.w/2),sy(0),sx(g.w)-sx(0),H-sy(0));
+    ctx.fillStyle='#4ade80';ctx.font='bold 14px sans-serif';ctx.textAlign='center';
+    ctx.fillText('出口 EXIT '+g.w.toFixed(1)+'m',sx(g.c),H-10);ctx.textAlign='left';
+  });
+  ctx.fillStyle='#223750';ctx.fillRect(0,sy(0),W,4);
+  sim.exits.forEach(function(g){ctx.clearRect(sx(g.c-g.w/2),sy(0),sx(g.w)-sx(0),4);});
+  /* agents */
+  sim.agents.forEach(function(a){
+    if(a.done)return;
+    var sp=Math.hypot(a.vx,a.vy), ratio=sp/Math.max(0.1,a.v0);
+    ctx.fillStyle=ratio>0.75?'#4ade80':(ratio>0.35?'#facc15':'#f87171');
+    ctx.beginPath();ctx.arc(sx(a.x),sy(a.y),Math.max(2.6,sx(0.28)-sx(0)),0,6.2832);ctx.fill();
+    if(a.kind==='boarding'){ctx.strokeStyle='#7dd3fc';ctx.lineWidth=1.6;ctx.stroke();}
+  });
+}
+function updateStats(){
+  if(!sim)return;
+  $('stTime').textContent=sim.time.toFixed(1)+' s';
+  $('stDone').textContent=sim.done+' / '+sim.total;
+  $('stSpeed').textContent=meanSpeed(sim).toFixed(2);
+  var d=bottleneckDensity(sim);
+  $('stDensity').textContent=d.toFixed(2);
+  var now=sim.time;
+  flowWindow=flowWindow.filter(function(t){return now-t<=10;});
+  $('stFlow').textContent=(flowWindow.length/Math.min(10,Math.max(1,now))/sim.width).toFixed(2);
+  var remaining=sim.total-sim.done;
+  $('stEta').textContent=remaining===0?('完成 '+sim.time.toFixed(0)+' s'):('≈ '+evacuationEstimate(remaining,sim.width,{travelTime:4}).toFixed(0)+' s');
+  $('verdict').textContent=
+    remaining===0?'✅ 全員已抵達目標，總耗時 '+sim.time.toFixed(1)+' 秒。':
+    d>1.2?'🔴 出口前嚴重壅塞（密度 '+d.toFixed(2)+' 人/m²）：加寬出口或分流最有效，催促只會讓拱形堵塞更嚴重。':
+    d>0.55?'🟡 出口前開始排隊，流量接近瓶頸上限。':
+    '🟢 人流順暢，步速接近期望速度。';
+}
+function frame(ts){
+  if(lastTs===null)lastTs=ts;
+  var dtReal=Math.min(0.05,(ts-lastTs)/1000); lastTs=ts;
+  if(running&&sim){
+    var simDt=dtReal*(+$('speed').value), steps=Math.max(1,Math.round(simDt/0.02)), before=sim.done;
+    for(var i=0;i<steps;i++)stepSim(sim,simDt/steps);
+    for(var k=before;k<sim.done;k++)flowWindow.push(sim.time);
+    draw(); updateStats();
+  }
+  if(window.requestAnimationFrame)window.requestAnimationFrame(frame);
+}
+function bindLabel(id,label,fmt){
+  var el=$(id); if(!el)return;
+  var upd=function(){$(label).textContent=fmt(el.value);};
+  el.addEventListener('input',upd); upd();
+}
+bindLabel('n','nVal',function(v){return v;});
+bindLabel('width','wVal',function(v){return (+v).toFixed(1);});
+bindLabel('v0','vVal',function(v){return (+v).toFixed(2);});
+bindLabel('repA','aVal',function(v){return (+v).toFixed(1);});
+bindLabel('speed','sVal',function(v){return (+v)+'×';});
+['mode','n','width','v0','repA'].forEach(function(id){$(id).addEventListener('change',reset);});
+$('toggle').addEventListener('click',function(){running=!running;this.textContent=running?'⏸ 暫停':'▶ 繼續';});
+$('reset').addEventListener('click',reset);
+$('burst').addEventListener('click',function(){
+  if(!sim)return;
+  for(var i=0;i<60;i++){spawn(sim,sim.rng,false);sim.total++;}
+});
+reset();
+if(window.requestAnimationFrame)window.requestAnimationFrame(frame);
+</script>
+</body>
+</html>
